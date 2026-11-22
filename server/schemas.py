@@ -1,4 +1,4 @@
-"""Pydantic schemas for the MambaMPD Geospatial API."""
+"""Pydantic schemas for the MambaMPD Geospatial & Scientific Evaluation API."""
 
 from typing import Dict, Any, List, Optional
 from pydantic import BaseModel
@@ -29,6 +29,8 @@ class DetectionMetadata(BaseModel):
     latency_ms: Optional[float] = None
     device: Optional[str] = None
     checkpoint_loaded: Optional[str] = None
+    content_sha256: Optional[str] = None
+    ground_truth_available: Optional[bool] = False
 
 
 class DetectionResponse(BaseModel):
@@ -38,7 +40,13 @@ class DetectionResponse(BaseModel):
     geojson: Dict[str, Any]
     preview_url: str
     mask_preview_url: str
+    mask_raw_url: Optional[str] = None
+    gt_preview_url: Optional[str] = None
+    gt_raw_url: Optional[str] = None
+    diff_preview_url: Optional[str] = None
     geojson_download_url: str
+    metrics: Optional[Dict[str, Any]] = None
+    ground_truth_available: bool = False
 
 
 class HealthResponse(BaseModel):

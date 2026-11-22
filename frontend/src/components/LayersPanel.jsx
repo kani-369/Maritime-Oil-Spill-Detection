@@ -3,39 +3,33 @@ import {
   ChevronsRight,
   Eye,
   EyeOff,
-  MoreVertical,
-  Sun,
+  Sliders,
   FileDown,
   ChevronDown,
   Layers as LayersIcon,
-  LayoutGrid,
-  List,
+  Activity,
+  CheckCircle2,
+  AlertTriangle,
+  Download,
 } from 'lucide-react';
-
-const LAYER_CONFIGS = [
-  { id: 'oilPrediction', name: 'Oil Spill (Prediction)', color: '#dc2626', defaultActive: true },
-  { id: 'oilPolygon', name: 'Oil Spill Polygon', color: '#eab308', defaultActive: true },
-  { id: 'sarImagery', name: 'SAR Imagery (Sentinel-1)', color: '#1e3a8a', defaultActive: true },
-  { id: 'seaSurface', name: 'Sea Surface (Class 0)', color: '#0f172a', defaultActive: false },
-  { id: 'lookAlike', name: 'Look-alike (Class 2)', color: '#8b5cf6', defaultActive: false },
-  { id: 'ship', name: 'Ship (Class 3)', color: '#0284c7', defaultActive: false },
-  { id: 'land', name: 'Land (Class 4)', color: '#b45309', defaultActive: false },
-];
+import { CLASS_DEFINITIONS } from '../classConfig';
 
 export default function LayersPanel({
-  layers,
+  layers = {},
   onToggleLayer,
-  opacity,
+  opacity = 0.5,
   onChangeOpacity,
-  blendMode,
+  blendMode = 'Normal',
   onChangeBlendMode,
   metadata,
-  onExportGeoJSON,
-  onExportMask,
+  metrics,
+  groundTruthAvailable,
+  onExportArtifact,
   isCollapsed,
   onToggleCollapse,
 }) {
   const [detectionOpen, setDetectionOpen] = useState(true);
+  const [exportOpen, setExportOpen] = useState(false);
 
   if (isCollapsed) {
     return (
@@ -50,7 +44,7 @@ export default function LayersPanel({
         </button>
         <button
           type="button"
-          title="Layers"
+          title="Layers & Telemetry"
           className="p-2 rounded-lg bg-cyan-500/10 text-cyan-400 border border-cyan-500/30"
         >
           <LayersIcon className="w-4 h-4" />
@@ -59,261 +53,316 @@ export default function LayersPanel({
     );
   }
 
-  // Telemetry items matching detection output
-  const detectionFields = [
-    { label: 'Detection ID', value: metadata?.detection_id || '—' },
-    {
-      label: 'Oil Spill Area',
-      value: metadata?.total_area_km2 !== undefined ? `${Number(metadata.total_area_km2).toFixed(2)} km²` : '—',
-      highlight: true,
-    },
-    {
-      label: 'Sheen Area',
-      value: metadata?.sheen_area_km2 !== undefined ? `${Number(metadata.sheen_area_km2).toFixed(2)} km²` : '—',
-    },
-    {
-      label: 'Thick Area',
-      value: metadata?.thick_area_km2 !== undefined ? `${Number(metadata.thick_area_km2).toFixed(2)} km²` : '—',
-    },
-    {
-      label: 'Perimeter',
-      value: metadata?.perimeter_km !== undefined ? `${Number(metadata.perimeter_km).toFixed(2)} km` : '—',
-    },
-    {
-      label: 'Centroid (Lat, Lon)',
-      value: metadata?.centroid_lat_lon || '—',
-      mono: true,
-    },
-    {
-      label: 'Distance to Shore',
-      value: metadata?.distance_to_shore_km !== undefined ? `${Number(metadata.distance_to_shore_km).toFixed(1)} km` : '—',
-    },
-    {
-      label: 'Model Confidence',
-      value: metadata?.model_confidence !== undefined ? `${Number(metadata.model_confidence).toFixed(2)}` : '—',
-      mono: true,
-    },
-    {
-      label: 'Acquisition Date',
-      value: metadata?.acquisition_date || '—',
-    },
-    {
-      label: 'Satellite',
-      value: metadata?.satellite || 'Sentinel-1 SAR',
-    },
-    {
-      label: 'Polarization',
-      value: metadata?.polarization || 'VV, VH',
-    },
-    {
-      label: 'Resolution',
-      value: metadata?.resolution || '10 m',
-    },
-    ...(metadata?.latency_ms !== undefined
-      ? [{ label: 'Inference Latency', value: `${metadata.latency_ms} ms`, mono: true, highlight: true }]
-      : []),
-    ...(metadata?.device
-      ? [{ label: 'Compute Device', value: metadata.device, mono: true }]
-      : []),
-    ...(metadata?.checkpoint_loaded
-      ? [{ label: 'Model Checkpoint', value: metadata.checkpoint_loaded, mono: true }]
-      : []),
-  ];
+  const imageId = metadata?.image_id;
 
   return (
-    <aside className="w-80 bg-[#09131f] border-l border-[#182a40] flex flex-row shrink-0 z-20 select-none">
-      {/* Main Right Content Panel */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        {/* Panel Header */}
-        <div className="h-11 px-3.5 border-b border-[#182a40] flex items-center justify-between bg-[#0a1523]">
-          <span className="text-xs font-bold text-slate-200 tracking-wider">Layers</span>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-[#132338]"
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-[#132338]"
-            >
-              <List className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              title="Collapse Panel"
-              className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-[#132338]"
-            >
-              <ChevronsRight className="w-4 h-4" />
-            </button>
-          </div>
+    <aside className="w-80 bg-[#09131f] border-l border-[#182a40] flex flex-col shrink-0 z-20 select-none overflow-hidden">
+      {/* Header */}
+      <div className="h-11 px-3.5 border-b border-[#182a40] flex items-center justify-between bg-[#0a1523]">
+        <div className="flex items-center gap-2">
+          <LayersIcon className="w-4 h-4 text-cyan-400" />
+          <span className="text-xs font-bold text-slate-200 tracking-wider">Layer Management</span>
         </div>
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title="Collapse Panel"
+          className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-[#132338]"
+        >
+          <ChevronsRight className="w-4 h-4" />
+        </button>
+      </div>
 
-        <div className="flex-1 overflow-y-auto flex flex-col divide-y divide-[#182a40]">
-          {/* Section 1: Layers Controls & List */}
-          <div className="p-3.5 flex flex-col gap-3 bg-[#09131f]">
-            {/* Blend Mode Dropdown */}
+      <div className="flex-1 overflow-y-auto flex flex-col divide-y divide-[#182a40]">
+        {/* SECTION 1: THREE-PART LAYER MANAGEMENT SYSTEM */}
+        <div className="p-3.5 space-y-4 bg-[#09131f]">
+          {/* Opacity & Blend Mode Controls */}
+          <div className="space-y-2 pb-3 border-b border-[#142336]">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-400 font-medium">Blend mode</span>
+              <span className="text-slate-400 font-medium">Blend Mode</span>
               <select
                 value={blendMode}
-                onChange={(e) => onChangeBlendMode && onChangeBlendMode(e.target.value)}
-                className="bg-[#0e1d30] border border-[#1e344e] text-slate-200 rounded px-2.5 py-1 text-xs focus:outline-none focus:border-cyan-500"
+                onChange={(e) => onChangeBlendMode?.(e.target.value)}
+                className="bg-[#0c1a2b] border border-[#1b3552] text-slate-200 rounded px-2 py-0.5 text-xs font-mono focus:outline-none focus:border-cyan-400"
               >
                 <option value="Normal">Normal</option>
-                <option value="Multiply">Multiply</option>
                 <option value="Screen">Screen</option>
+                <option value="Multiply">Multiply</option>
                 <option value="Overlay">Overlay</option>
+                <option value="Color Dodge">Color Dodge</option>
               </select>
             </div>
 
-            {/* Opacity Slider */}
-            <div className="flex items-center gap-2.5 text-xs">
-              <span className="text-slate-400 font-medium">Opacity</span>
-              <div className="flex-1 flex items-center gap-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-400 font-medium">Prediction Opacity</span>
+              <div className="flex items-center gap-2">
                 <input
                   type="range"
-                  min="0.0"
+                  min="0.1"
                   max="1.0"
                   step="0.05"
                   value={opacity}
-                  onChange={(e) => onChangeOpacity && onChangeOpacity(parseFloat(e.target.value))}
-                  className="w-full accent-cyan-400 h-1 bg-[#1a2f47] rounded cursor-pointer"
+                  onChange={(e) => onChangeOpacity?.(parseFloat(e.target.value))}
+                  className="w-24 accent-cyan-400 h-1 bg-slate-700 rounded cursor-pointer"
                 />
-                <span className="text-[11px] font-mono text-slate-300 w-7 text-right">
-                  {opacity.toFixed(1)}
+                <span className="font-mono text-cyan-300 text-[11px] w-8 text-right">
+                  {Math.round(opacity * 100)}%
                 </span>
               </div>
-              <Sun className="w-4 h-4 text-slate-400" />
-            </div>
-
-            {/* Layer Checkboxes List */}
-            <div className="flex flex-col gap-1.5 mt-1">
-              {LAYER_CONFIGS.map((layer) => {
-                const isActive = layers[layer.id] !== undefined ? layers[layer.id] : layer.defaultActive;
-                return (
-                  <div
-                    key={layer.id}
-                    className="flex items-center justify-between py-1 px-1.5 rounded hover:bg-[#0d1c2e] transition-colors group text-xs"
-                  >
-                    <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={isActive}
-                        onChange={(e) => onToggleLayer && onToggleLayer(layer.id, e.target.checked)}
-                        className="w-3.5 h-3.5 rounded accent-cyan-500 bg-[#0a1523] border-[#223d5e] cursor-pointer"
-                      />
-                      {/* Color indicator swatch */}
-                      <span
-                        className="w-3 h-3 rounded-sm shrink-0 border border-black/40"
-                        style={{ backgroundColor: layer.color }}
-                      />
-                      <span
-                        className={`truncate ${
-                          isActive ? 'text-slate-200 font-medium' : 'text-slate-400'
-                        }`}
-                      >
-                        {layer.name}
-                      </span>
-                    </label>
-
-                    <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
-                      <button
-                        type="button"
-                        onClick={() => onToggleLayer && onToggleLayer(layer.id, !isActive)}
-                        className="p-1 text-slate-400 hover:text-slate-200"
-                      >
-                        {isActive ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        className="p-1 text-slate-500 hover:text-slate-300"
-                      >
-                        <MoreVertical className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
             </div>
           </div>
 
-          {/* Section 2: Detection Information */}
-          <div className="flex flex-col bg-[#09131f]">
-            <button
-              type="button"
-              onClick={() => setDetectionOpen(!detectionOpen)}
-              className="h-10 px-3.5 flex items-center justify-between text-xs font-bold text-slate-200 hover:bg-[#0c1a2b] transition-colors bg-[#0a1523]"
-            >
-              <span>Detection Information</span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
-                  detectionOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
+          {/* 1.1 IMAGERY SECTION */}
+          <div className="space-y-1.5">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              1. Imagery
+            </span>
+            <label className="flex items-center justify-between p-2 rounded-lg bg-[#0c1a2b] hover:bg-[#0f2136] cursor-pointer transition-colors border border-transparent hover:border-[#1b3552]">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={layers.sarImagery !== false}
+                  onChange={(e) => onToggleLayer('sarImagery', e.target.checked)}
+                  className="rounded bg-slate-800 border-slate-600 text-cyan-400 focus:ring-0 focus:ring-offset-0"
+                />
+                <span className="w-2.5 h-2.5 rounded-full bg-blue-500" />
+                <span className="text-xs text-slate-200 font-medium">Original SAR Image</span>
+              </div>
+              <span className="text-[10px] font-mono text-slate-500">Sentinel-1</span>
+            </label>
+          </div>
 
-            {detectionOpen && (
-              <div className="p-3.5 flex flex-col divide-y divide-[#142338] text-xs">
-                {detectionFields.map((field) => (
-                  <div
-                    key={field.label}
-                    className="py-1.5 flex items-center justify-between gap-2"
-                  >
-                    <span className="text-slate-400 text-[11px]">{field.label}</span>
-                    <span
-                      className={`text-[11px] text-right truncate ${
-                        field.highlight
-                          ? 'text-cyan-400 font-bold'
-                          : field.mono
-                          ? 'font-mono text-slate-200'
-                          : 'text-slate-200 font-medium'
-                      }`}
-                    >
-                      {field.value}
-                    </span>
+          {/* 1.2 MODEL OUTPUT SECTION */}
+          <div className="space-y-1.5">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              2. Model Output
+            </span>
+            <label className="flex items-center justify-between p-2 rounded-lg bg-[#0c1a2b] hover:bg-[#0f2136] cursor-pointer transition-colors border border-transparent hover:border-[#1b3552]">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={layers.oilPrediction !== false}
+                  onChange={(e) => onToggleLayer('oilPrediction', e.target.checked)}
+                  className="rounded bg-slate-800 border-slate-600 text-cyan-400 focus:ring-0 focus:ring-offset-0"
+                />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#FF3B30]" />
+                <span className="text-xs text-slate-200 font-medium">Segmentation Prediction</span>
+              </div>
+              <span className="text-[10px] font-mono text-cyan-400">5-Class</span>
+            </label>
+
+            <label className="flex items-center justify-between p-2 rounded-lg bg-[#0c1a2b] hover:bg-[#0f2136] cursor-pointer transition-colors border border-transparent hover:border-[#1b3552]">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={layers.oilPolygon !== false}
+                  onChange={(e) => onToggleLayer('oilPolygon', e.target.checked)}
+                  className="rounded bg-slate-800 border-slate-600 text-cyan-400 focus:ring-0 focus:ring-offset-0"
+                />
+                <span className="w-2.5 h-2.5 rounded-full bg-[#eab308]" />
+                <span className="text-xs text-slate-200 font-medium">Oil Spill Boundary</span>
+              </div>
+              <span className="text-[10px] font-mono text-amber-400">Vector</span>
+            </label>
+          </div>
+
+          {/* 1.3 SEMANTIC CLASSES SECTION */}
+          <div className="space-y-1.5">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              3. Semantic Classes (Centralized Palette)
+            </span>
+            {CLASS_DEFINITIONS.map((c) => {
+              const active = layers[c.key] !== false;
+              return (
+                <label
+                  key={c.id}
+                  className="flex items-center justify-between p-1.5 px-2 rounded-lg bg-[#0c1a2b] hover:bg-[#0f2136] cursor-pointer transition-colors border border-transparent hover:border-[#1b3552]"
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      onChange={(e) => onToggleLayer(c.key, e.target.checked)}
+                      className="rounded bg-slate-800 border-slate-600 text-cyan-400 focus:ring-0 focus:ring-offset-0"
+                    />
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: c.hex }} />
+                    <span className="text-xs text-slate-200">{c.name}</span>
                   </div>
-                ))}
+                  <span className="text-[10px] font-mono text-slate-400">Class {c.id}</span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* SECTION 2: DETECTION INFORMATION & TELEMETRY */}
+        <div className="p-3.5 space-y-3 bg-[#09131f]">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+              Detection Telemetry
+            </span>
+            {groundTruthAvailable && (
+              <span className="text-[10px] font-semibold text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3" />
+                GT Paired
+              </span>
+            )}
+          </div>
+
+          <div className="bg-[#0c1a2b] border border-[#182a40] rounded-xl p-3 space-y-2 text-xs">
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 text-[11px]">Detection ID</span>
+              <span className="font-mono text-slate-200 text-[11px] font-semibold">{metadata?.detection_id || '—'}</span>
+            </div>
+
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 text-[11px]">Filename</span>
+              <span className="font-mono text-slate-300 text-[11px] truncate max-w-[150px]" title={metadata?.filename}>
+                {metadata?.filename || '—'}
+              </span>
+            </div>
+
+            <div className="flex justify-between items-center pt-1 border-t border-[#182a40]">
+              <span className="text-slate-400 text-[11px] font-semibold">Predicted Spill Area</span>
+              <span className="font-mono font-bold text-red-400 text-xs">
+                {metadata?.total_area_km2 !== undefined ? `${Number(metadata.total_area_km2).toFixed(4)} km²` : '0.0000 km²'}
+              </span>
+            </div>
+
+            {groundTruthAvailable && metrics?.oil_spill_evaluation && (
+              <div className="flex justify-between items-center">
+                <span className="text-slate-400 text-[11px] font-semibold">Ground-Truth Area</span>
+                <span className="font-mono font-bold text-emerald-400 text-xs">
+                  {metrics.oil_spill_evaluation.gt_area_km2.toFixed(4)} km²
+                </span>
+              </div>
+            )}
+
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 text-[11px]">Model Confidence</span>
+              <span className="font-mono font-bold text-cyan-300 text-[11px]">
+                {metadata?.model_confidence !== undefined ? `${Math.round(metadata.model_confidence * 100)}%` : '—'}
+              </span>
+            </div>
+
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 text-[11px]">Perimeter</span>
+              <span className="font-mono text-slate-300 text-[11px]">{metadata?.perimeter_km || '0.00'} km</span>
+            </div>
+
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 text-[11px]">Centroid</span>
+              <span className="font-mono text-slate-300 text-[11px]">{metadata?.centroid_lat_lon || '—'}</span>
+            </div>
+
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 text-[11px]">Inference Latency</span>
+              <span className="font-mono text-amber-300 text-[11px] font-semibold">
+                {metadata?.latency_ms ? `${metadata.latency_ms} ms` : '—'}
+              </span>
+            </div>
+
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 text-[11px]">Compute Device</span>
+              <span className="font-mono text-slate-300 text-[10px]">{metadata?.device || 'CPU'}</span>
+            </div>
+
+            <div className="flex justify-between items-center">
+              <span className="text-slate-400 text-[11px]">Checkpoint</span>
+              <span className="font-mono text-slate-300 text-[10px] truncate max-w-[140px]" title={metadata?.checkpoint_loaded}>
+                {metadata?.checkpoint_loaded || 'final_model.pth'}
+              </span>
+            </div>
+
+            {metadata?.content_sha256 && (
+              <div className="flex justify-between items-center pt-1 border-t border-[#182a40]">
+                <span className="text-slate-400 text-[10px]">Content SHA-256</span>
+                <span className="font-mono text-slate-500 text-[10px] truncate max-w-[130px]" title={metadata.content_sha256}>
+                  {metadata.content_sha256.slice(0, 12)}...
+                </span>
               </div>
             )}
           </div>
         </div>
 
-        {/* Footer Action Buttons */}
-        <div className="p-3 border-t border-[#182a40] bg-[#070e17] flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onExportGeoJSON}
-            className="flex-1 py-2 px-2.5 bg-[#102236] hover:bg-[#16304d] border border-[#1e3d63] hover:border-cyan-500/50 rounded-lg text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition-all shadow-sm"
-          >
-            <FileDown className="w-3.5 h-3.5 text-cyan-400" />
-            Export GeoJSON
-          </button>
+        {/* SECTION 3: SCIENTIFIC EXPORT ACTIONS (Part 9) */}
+        <div className="p-3.5 space-y-2 bg-[#09131f]">
+          <span className="text-xs font-bold text-slate-200 uppercase tracking-wider block mb-2">
+            Scientific Exports
+          </span>
 
-          <button
-            type="button"
-            onClick={onExportMask}
-            className="flex-1 py-2 px-2.5 bg-[#102236] hover:bg-[#16304d] border border-[#1e3d63] hover:border-cyan-500/50 rounded-lg text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition-all shadow-sm"
-          >
-            <FileDown className="w-3.5 h-3.5 text-slate-400" />
-            Export Mask
-          </button>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <button
+              type="button"
+              disabled={!imageId}
+              onClick={() => onExportArtifact?.('geojson')}
+              className="flex items-center gap-1.5 p-2 rounded-lg bg-[#0c1a2b] hover:bg-[#142942] text-slate-200 border border-[#182a40] transition-colors"
+            >
+              <FileDown className="w-3.5 h-3.5 text-cyan-400" />
+              <span>GeoJSON</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!imageId}
+              onClick={() => onExportArtifact?.('mask_raw')}
+              className="flex items-center gap-1.5 p-2 rounded-lg bg-[#0c1a2b] hover:bg-[#142942] text-slate-200 border border-[#182a40] transition-colors"
+              title="Raw 1-channel class-index mask (values 0-4 preserved)"
+            >
+              <FileDown className="w-3.5 h-3.5 text-amber-400" />
+              <span>Raw 1D Mask</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!imageId}
+              onClick={() => onExportArtifact?.('mask_rgb')}
+              className="flex items-center gap-1.5 p-2 rounded-lg bg-[#0c1a2b] hover:bg-[#142942] text-slate-200 border border-[#182a40] transition-colors"
+            >
+              <FileDown className="w-3.5 h-3.5 text-red-400" />
+              <span>RGB Mask</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!imageId || !groundTruthAvailable}
+              onClick={() => onExportArtifact?.('gt_rgb')}
+              className={`flex items-center gap-1.5 p-2 rounded-lg border transition-colors ${
+                groundTruthAvailable
+                  ? 'bg-[#0c1a2b] hover:bg-[#142942] text-slate-200 border-[#182a40]'
+                  : 'bg-[#08111c] text-slate-600 border-transparent cursor-not-allowed'
+              }`}
+            >
+              <FileDown className="w-3.5 h-3.5 text-emerald-400" />
+              <span>GT Mask</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!imageId || !groundTruthAvailable}
+              onClick={() => onExportArtifact?.('metrics_json')}
+              className={`flex items-center gap-1.5 p-2 rounded-lg border transition-colors ${
+                groundTruthAvailable
+                  ? 'bg-[#0c1a2b] hover:bg-[#142942] text-slate-200 border-[#182a40]'
+                  : 'bg-[#08111c] text-slate-600 border-transparent cursor-not-allowed'
+              }`}
+            >
+              <FileDown className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Metrics JSON</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!imageId}
+              onClick={() => onExportArtifact?.('stats_json')}
+              className="flex items-center gap-1.5 p-2 rounded-lg bg-[#0c1a2b] hover:bg-[#142942] text-slate-200 border border-[#182a40] transition-colors"
+            >
+              <FileDown className="w-3.5 h-3.5 text-slate-400" />
+              <span>Stats JSON</span>
+            </button>
+          </div>
         </div>
-      </div>
-
-      {/* Rightmost mini-rail with quick action icons */}
-      <div className="w-11 bg-[#070e17] border-l border-[#142336] flex flex-col items-center py-3 gap-2.5 shrink-0">
-        <button
-          type="button"
-          title="Layer Stack"
-          className="p-2 rounded-lg bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 shadow-sm"
-        >
-          <LayersIcon className="w-4 h-4" />
-        </button>
       </div>
     </aside>
   );
 }
-

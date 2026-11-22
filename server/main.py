@@ -1,6 +1,8 @@
-"""FastAPI application for MambaMPD Geospatial Marine Oil Spill Detection."""
+"""FastAPI application for MambaMPD Geospatial Marine Oil Spill Detection & Scientific Evaluation."""
 
 import os
+import io
+import json
 import shutil
 import tempfile
 import datetime
@@ -8,29 +10,26 @@ from typing import Optional
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-
 from fastapi.staticfiles import StaticFiles
-
-from urllib.parse import quote_plus
 from PIL import Image
-import io
+import numpy as np
 
 from .schemas import DetectionResponse, HealthResponse, DetectionMetadata
 from .services import (
     DetectionService,
     CACHE_DIR,
-    CLASS_RGBA,
     find_dataset_images_dir,
     find_model_checkpoint,
+    find_ground_truth_path,
 )
+from geospatial.palette import CLASS_DEFINITIONS, CLASS_RGBA_MAP, CLASS_RGB_MAP
 
 app = FastAPI(
-    title="MambaMPD Geospatial Oil Spill Detection API",
-    description="Georeferenced Sentinel-1 SAR Oil Spill Segmentation & Vectorization",
-    version="1.0.0",
+    title="MambaMPD Marine Oil Spill Monitoring & Scientific Evaluation Platform",
+    description="Sentinel-1 SAR Oil Spill Semantic Segmentation (MambaMPD 5-Class) & Evaluation",
+    version="2.0.0",
 )
 
-# Enable CORS for React frontend (Vite default :5173, Next default :3000, etc.)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -48,7 +47,7 @@ def health_check():
     default_ckpt = service.default_checkpoint
     ckpt_exists = os.path.isfile(default_ckpt)
     ckpt_size_mb = round(os.path.getsize(default_ckpt) / (1024 * 1024), 2) if ckpt_exists else None
-    
+
     cuda_avail = torch.cuda.is_available()
     mps_avail = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
 
@@ -88,8 +87,9 @@ async def detect_oil_spill(
     checkpoint_path: Optional[str] = Form(None),
     oil_threshold: float = Form(0.5),
     min_pixel_area: int = Form(5),
+    force_recompute: bool = Form(False),
 ):
-    """Detect oil spill from uploaded Sentinel-1 GeoTIFF or local file path."""
+    """Run real MambaMPD inference with content-hash caching, ground truth pairing, and metrics."""
     temp_path = None
     target_path = None
     filename = "input_raster"
@@ -105,7 +105,6 @@ async def detect_oil_spill(
         target_path = file_path
         filename = os.path.basename(file_path)
     else:
-        # Automatic fallback: pick the first available real test image from Kaggle dataset
         ds_dir = find_dataset_images_dir()
         if ds_dir and os.path.isdir(ds_dir):
             for cand in sorted(os.listdir(ds_dir)):
@@ -116,7 +115,7 @@ async def detect_oil_spill(
         if not target_path or not os.path.isfile(target_path):
             raise HTTPException(
                 status_code=400,
-                detail="Either upload a file or provide a valid 'file_path' on the server/Kaggle disk.",
+                detail="Either upload a file or provide a valid 'file_path' on disk.",
             )
 
     try:
@@ -126,16 +125,23 @@ async def detect_oil_spill(
             checkpoint_path=checkpoint_path,
             oil_threshold=oil_threshold,
             min_pixel_area=min_pixel_area,
+            force_recompute=force_recompute,
         )
 
         metadata_obj = DetectionMetadata(**res["metadata"])
         return DetectionResponse(
             success=True,
-            message="Detection and vectorization completed successfully.",
+            message="Detection and evaluation completed successfully.",
             metadata=metadata_obj,
             geojson=res["geojson"],
+            metrics=res.get("metrics"),
+            ground_truth_available=res.get("ground_truth_available", False),
             preview_url=res["preview_url"],
             mask_preview_url=res["mask_preview_url"],
+            mask_raw_url=res.get("mask_raw_url"),
+            gt_preview_url=res.get("gt_preview_url"),
+            gt_raw_url=res.get("gt_raw_url"),
+            diff_preview_url=res.get("diff_preview_url"),
             geojson_download_url=res["geojson_download_url"],
         )
     except Exception as e:
@@ -162,7 +168,47 @@ def get_sar_preview(image_id: str):
 def get_mask_overlay(image_id: str):
     path = service.get_cached_file(image_id, "mask.png")
     if not path or not os.path.isfile(path):
-        raise HTTPException(status_code=404, detail="Mask overlay not found.")
+        raise HTTPException(status_code=404, detail="Colorized prediction mask not found.")
+    return FileResponse(path, media_type="image/png")
+
+
+@app.get("/api/mask-raw/{image_id}")
+def get_mask_raw(image_id: str):
+    path = service.get_cached_file(image_id, "mask_raw.png")
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Raw class-index mask not found.")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        filename=f"mambampd_raw_mask_{image_id}.png",
+    )
+
+
+@app.get("/api/groundtruth/{image_id}")
+def get_groundtruth_preview(image_id: str):
+    path = service.get_cached_file(image_id, "gt.png")
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Ground truth mask unavailable for this image.")
+    return FileResponse(path, media_type="image/png")
+
+
+@app.get("/api/groundtruth-raw/{image_id}")
+def get_groundtruth_raw(image_id: str):
+    path = service.get_cached_file(image_id, "gt_raw.png")
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Ground truth raw mask unavailable for this image.")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        filename=f"mambampd_gt_raw_{image_id}.png",
+    )
+
+
+@app.get("/api/diff/{image_id}")
+def get_diff_map(image_id: str):
+    path = service.get_cached_file(image_id, "diff.png")
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Difference map unavailable (requires ground truth).")
     return FileResponse(path, media_type="image/png")
 
 
@@ -178,10 +224,83 @@ def download_geojson(image_id: str):
     )
 
 
+@app.get("/api/metrics/{image_id}")
+def get_evaluation_metrics(image_id: str):
+    meta_path = service.get_cached_file(image_id, "meta.json")
+    if not meta_path or not os.path.isfile(meta_path):
+        raise HTTPException(status_code=404, detail="Metadata not found.")
+    with open(meta_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return JSONResponse(content={
+        "image_id": image_id,
+        "ground_truth_available": data.get("ground_truth_available", False),
+        "metrics": data.get("metrics"),
+        "metadata": data.get("metadata"),
+    })
+
+
+@app.get("/api/export/{image_id}/{export_type}")
+def export_artifact(image_id: str, export_type: str):
+    """Unified scientific export endpoint for all 8 required formats."""
+    if export_type == "sar":
+        path = service.get_cached_file(image_id, "sar.png")
+        if not path: raise HTTPException(404, "SAR image not found")
+        return FileResponse(path, media_type="image/png", filename=f"sar_original_{image_id}.png")
+
+    elif export_type == "mask_raw":
+        path = service.get_cached_file(image_id, "mask_raw.png")
+        if not path: raise HTTPException(404, "Raw class-index mask not found")
+        return FileResponse(path, media_type="image/png", filename=f"mambampd_raw_mask_{image_id}.png")
+
+    elif export_type == "mask_rgb":
+        path = service.get_cached_file(image_id, "mask.png")
+        if not path: raise HTTPException(404, "RGB prediction mask not found")
+        return FileResponse(path, media_type="image/png", filename=f"mambampd_prediction_rgb_{image_id}.png")
+
+    elif export_type == "gt_raw":
+        path = service.get_cached_file(image_id, "gt_raw.png")
+        if not path: raise HTTPException(404, "Ground truth raw mask not available")
+        return FileResponse(path, media_type="image/png", filename=f"ground_truth_raw_{image_id}.png")
+
+    elif export_type == "gt_rgb":
+        path = service.get_cached_file(image_id, "gt.png")
+        if not path: raise HTTPException(404, "Ground truth RGB mask not available")
+        return FileResponse(path, media_type="image/png", filename=f"ground_truth_rgb_{image_id}.png")
+
+    elif export_type == "geojson":
+        path = service.get_cached_file(image_id, "geojson")
+        if not path: raise HTTPException(404, "GeoJSON not found")
+        return FileResponse(path, media_type="application/geo+json", filename=f"oil_spill_polygons_{image_id}.geojson")
+
+    elif export_type == "metrics_json":
+        meta_path = service.get_cached_file(image_id, "meta.json")
+        if not meta_path: raise HTTPException(404, "Metrics not found")
+        with open(meta_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return JSONResponse(
+            content=data.get("metrics") or {"message": "Ground truth unavailable"},
+            headers={"Content-Disposition": f"attachment; filename=evaluation_metrics_{image_id}.json"}
+        )
+
+    elif export_type == "stats_json":
+        meta_path = service.get_cached_file(image_id, "meta.json")
+        if not meta_path: raise HTTPException(404, "Telemetry not found")
+        with open(meta_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return JSONResponse(
+            content=data.get("metadata") or {},
+            headers={"Content-Disposition": f"attachment; filename=detection_telemetry_{image_id}.json"}
+        )
+
+    raise HTTPException(400, f"Unknown export type: {export_type}")
+
+
 @app.get("/api/image")
-def get_image(path: str = Query(..., description="Absolute path or relative path to image file"),
-              thumb: bool = Query(False, description="Whether to downscale to thumbnail"),
-              colorize: bool = Query(False, description="Whether this is a 1D mask to colorize")):
+def get_image(
+    path: str = Query(..., description="Absolute or relative path to image file"),
+    thumb: bool = Query(False, description="Whether to downscale to thumbnail"),
+    colorize: bool = Query(False, description="Whether this is a 1D mask to colorize with centralized palette"),
+):
     """Safely serve an image or mask from the dataset or cache."""
     clean_path = os.path.abspath(path)
     if not os.path.isfile(clean_path):
@@ -190,12 +309,11 @@ def get_image(path: str = Query(..., description="Absolute path or relative path
     try:
         pil_img = Image.open(clean_path)
         if colorize:
-            # Colorize 1D index mask (values 0-4) using CLASS_RGBA
             arr = np.array(pil_img)
             h, w = arr.shape[:2]
             rgba = np.zeros((h, w, 4), dtype=np.uint8)
-            for cid, col in CLASS_RGBA.items():
-                rgba[arr == cid] = col
+            for cid, (r, g, b, a) in CLASS_RGBA_MAP.items():
+                rgba[arr == cid] = (r, g, b, a)
             pil_img = Image.fromarray(rgba, mode="RGBA")
 
         if thumb:
@@ -208,29 +326,26 @@ def get_image(path: str = Query(..., description="Absolute path or relative path
         if thumb or colorize:
             return Response(content=buf.getvalue(), media_type=f"image/{fmt.lower()}")
         return FileResponse(clean_path)
-    except Exception as e:
-        # Fallback to direct file response
+    except Exception:
         return FileResponse(clean_path)
 
 
 @app.get("/api/samples")
 def get_sample_files():
-    """List real dataset test images from local workspace."""
+    """List real dataset test images from local workspace and check GT availability."""
     dataset_dir = find_dataset_images_dir()
     sample_dirs = [dataset_dir] if dataset_dir else []
     sample_dirs.extend([
         "data/M4D_MambaMPD_corrected/test/images",
         "data/M4D/test/images",
         "data/test/images",
-        "M4D_MambaMPD_corrected/test/images",
-        "test_images",
-        "sample_padding_image_for_inference",
+        "test/images",
         "sample_data",
     ])
 
     seen_files = set()
     items = []
-    
+
     for d in sample_dirs:
         if not d or not os.path.isdir(d):
             continue
@@ -247,12 +362,10 @@ def get_sample_files():
             seen_files.add(f)
 
             full_path = os.path.join(d, f)
-            # Check if corresponding 1D ground truth label exists
-            label_candidate = full_path.replace("/images/", "/labels_1D/").replace("/images", "/labels_1D")
-            has_gt = os.path.isfile(label_candidate)
+            gt_path = find_ground_truth_path(f, full_path)
+            has_gt = gt_path is not None and os.path.isfile(gt_path)
 
-            # Query dimensions if possible
-            dims = "512 × 512"
+            dims = "1,250 × 650"
             try:
                 with Image.open(full_path) as im:
                     dims = f"{im.width:,} × {im.height:,}"
@@ -266,27 +379,26 @@ def get_sample_files():
             items.append({
                 "id": item_id,
                 "filename": f,
-                "file_path": full_path,
+                "file_path": os.path.abspath(full_path),
                 "date": dt_str,
-                "satellite": "Sentinel-1 SAR",
+                "satellite": "Sentinel-1A" if "s1" in f.lower() else "Sentinel-1 SAR",
                 "resolution": "10 m",
                 "dimensions": dims,
-                "status": "not_processed",
-                "thumbnailUrl": f"/api/image?path={quote_plus(full_path)}&thumb=true",
-                "previewUrl": f"/api/image?path={quote_plus(full_path)}",
+                "status": "ready",
                 "has_ground_truth": has_gt,
-                "ground_truth_url": f"/api/image?path={quote_plus(label_candidate)}&colorize=true" if has_gt else None,
+                "ground_truth_path": gt_path,
+                "thumbnailUrl": f"/api/image?path={full_path}&thumb=true",
+                "previewUrl": f"/api/image?path={full_path}",
             })
 
-            if len(items) >= 40:
-                break
-        if len(items) >= 40:
-            break
+    return {
+        "dataset_dir": dataset_dir,
+        "total_samples": len(items),
+        "samples": items,
+    }
 
-    return {"samples": items, "dataset_dir": dataset_dir, "total_found": len(items)}
 
-
-# Mount React build so FastAPI serves both frontend and backend on one single port
-FRONTEND_DIST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend", "dist")
+# Static assets serving for frontend (built React SPA)
+FRONTEND_DIST = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend", "dist")
 if os.path.isdir(FRONTEND_DIST):
     app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")

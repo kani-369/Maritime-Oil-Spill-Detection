@@ -1,12 +1,22 @@
 import React from 'react';
-import { Waves, Map as MapIcon, BarChart3, Grid, FileDown, Settings, User, Cpu, Database } from 'lucide-react';
+import {
+  Waves,
+  Map as MapIcon,
+  SplitSquareVertical,
+  BarChart3,
+  FileDown,
+  Settings,
+  User,
+  Cpu,
+  CheckCircle2,
+} from 'lucide-react';
 
-export default function Navbar({ activeTab = 'Map', onSelectTab, health = null }) {
+export default function Navbar({ activeTab = 'Evaluation', onSelectTab, health = null }) {
   const tabs = [
-    { name: 'Map', icon: MapIcon },
-    { name: 'Analysis', icon: BarChart3 },
-    { name: 'Detections', icon: Grid },
-    { name: 'Exports', icon: FileDown },
+    { name: 'Evaluation', label: 'Evaluation Mode', icon: SplitSquareVertical },
+    { name: 'Map', label: 'Surveillance Map', icon: MapIcon },
+    { name: 'Analysis', label: 'Metrics Dashboard', icon: BarChart3 },
+    { name: 'Exports', label: 'Scientific Exports', icon: FileDown },
   ];
 
   const hasCheckpoint = health?.checkpoint_exists;
@@ -28,12 +38,12 @@ export default function Navbar({ activeTab = 'Map', onSelectTab, health = null }
             Maritime Oil Spill Monitoring System
           </h1>
           <p className="text-[10px] text-slate-400 font-medium">
-            SAR Imagery &bull; MambaMPD (5-Class Segmentation) &bull; Geospatial Analysis
+            Sentinel-1 SAR &bull; MambaMPD (5-Class Semantic Segmentation) &bull; Scientific Evaluation
           </p>
         </div>
       </div>
 
-      {/* Center: Top Navigation Tabs */}
+      {/* Center: Top Navigation Tabs (Separate Dedicated Modes) */}
       <div className="flex items-center gap-1 bg-[#0d1a2d] p-1 rounded-lg border border-[#1c304a]">
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -43,14 +53,14 @@ export default function Navbar({ activeTab = 'Map', onSelectTab, health = null }
               key={tab.name}
               type="button"
               onClick={() => onSelectTab && onSelectTab(tab.name)}
-              className={`flex items-center gap-1.5 px-3.5 py-1 text-xs font-semibold rounded-md transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-md transition-all ${
                 isActive
                   ? 'bg-[#1b3a5c] text-cyan-400 shadow-sm border border-cyan-500/30'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-[#132338]'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
-              {tab.name}
+              <span>{tab.label}</span>
             </button>
           );
         })}
@@ -60,7 +70,7 @@ export default function Navbar({ activeTab = 'Map', onSelectTab, health = null }
       <div className="flex items-center gap-2.5">
         {/* Model & Checkpoint Status Badge */}
         <div
-          title={hasCheckpoint ? `Checkpoint: ${health.default_checkpoint_path}` : 'Default Checkpoint'}
+          title={hasCheckpoint ? `Loaded Checkpoint: ${health?.default_checkpoint_path}` : 'Default Checkpoint'}
           className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
             hasCheckpoint
               ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
@@ -87,20 +97,7 @@ export default function Navbar({ activeTab = 'Map', onSelectTab, health = null }
             {hardwareLabel}
           </span>
         </div>
-
-        <button
-          type="button"
-          title="System Settings"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-[#132338] transition-colors"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
-
-        <div className="w-7 h-7 rounded-full bg-[#1b3a5c] border border-cyan-500/40 flex items-center justify-center text-cyan-300 text-xs font-bold cursor-pointer hover:ring-2 hover:ring-cyan-400/30 transition-all">
-          <User className="w-4 h-4" />
-        </div>
       </div>
     </header>
   );
 }
-

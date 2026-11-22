@@ -152,17 +152,35 @@ def _prepare_sar_channels(raw_data: np.ndarray) -> np.ndarray:
     """Normalize raw SAR data into 3-channel 8-bit equivalent array (3, H, W).
 
     Matches the M4D input domain (3-channel SAR intensity, 0-255).
+    Preserves exact 8-bit pixel values for standard SAR images (JPG/PNG).
     """
     if raw_data.ndim == 2:
         raw_data = raw_data[np.newaxis, ...]
 
     c, h, w = raw_data.shape
 
-    # Normalize floating-point or 16-bit SAR intensity to [0, 255] uint8 representation
+    # If the input is already an 8-bit standard image (like M4D test JPGs),
+    # preserve exact values directly without percentile stretching
+    is_standard_uint8 = (raw_data.dtype == np.uint8) or (
+        np.issubdtype(raw_data.dtype, np.integer) and raw_data.max() <= 255 and raw_data.min() >= 0
+    )
+
+    if is_standard_uint8:
+        if c == 1:
+            stacked = np.repeat(raw_data[:1].astype(np.float32), 3, axis=0)
+        elif c == 2:
+            band0 = raw_data[0].astype(np.float32)
+            band1 = raw_data[1].astype(np.float32)
+            ratio = np.clip(band0 - band1 + 128.0, 0.0, 255.0)
+            stacked = np.stack([band0, band1, ratio], axis=0)
+        else:
+            stacked = raw_data[:3].astype(np.float32)
+        return stacked
+
+    # Normalize floating-point or 16-bit SAR intensity to [0, 255] representation
     scaled_bands = []
     for band_idx in range(min(c, 3)):
         band = raw_data[band_idx].astype(np.float32)
-        # Replace non-finite values (NaN / Inf) with min
         finite_mask = np.isfinite(band)
         if not np.any(finite_mask):
             scaled_bands.append(np.zeros((h, w), dtype=np.float32))
@@ -177,12 +195,9 @@ def _prepare_sar_channels(raw_data: np.ndarray) -> np.ndarray:
             norm_band = np.zeros((h, w), dtype=np.float32)
         scaled_bands.append(norm_band)
 
-    # Replicate or compose to exactly 3 channels
     if len(scaled_bands) == 1:
-        # Single band (e.g. VV amplitude/intensity): replicate 3 times
         stacked = np.stack([scaled_bands[0], scaled_bands[0], scaled_bands[0]], axis=0)
     elif len(scaled_bands) == 2:
-        # Dual-pol (VV, VH): create ratio as 3rd channel
         ratio = np.clip(scaled_bands[0] - scaled_bands[1] + 128.0, 0.0, 255.0)
         stacked = np.stack([scaled_bands[0], scaled_bands[1], ratio], axis=0)
     else:

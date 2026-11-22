@@ -1,22 +1,51 @@
-import React, { useState, useEffect } from 'react';
-import { Zap, Loader2 } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Zap,
+  Loader2,
+  AlertTriangle,
+  Download,
+  FileDown,
+  Layers,
+  Activity,
+  SplitSquareVertical,
+  Map as MapIcon,
+} from 'lucide-react';
 import Navbar from './components/Navbar';
 import ProjectItemsPanel from './components/ProjectItemsPanel';
 import MapViewer from './components/MapViewer';
 import LayersPanel from './components/LayersPanel';
+import ScientificComparisonView from './components/ScientificComparisonView';
+import ScientificAnalysisDashboard from './components/ScientificAnalysisDashboard';
+import { CLASS_DEFINITIONS } from './classConfig';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('Map');
+  // Navigation: 'Evaluation' | 'Map' | 'Analysis' | 'Exports'
+  const [activeTab, setActiveTab] = useState('Evaluation');
+
+  // Project Items & Selection
   const [projectItems, setProjectItems] = useState([]);
   const [selectedItemId, setSelectedItemId] = useState(null);
   const [health, setHealth] = useState(null);
   const [datasetDir, setDatasetDir] = useState(null);
   const [isInferring, setIsInferring] = useState(false);
 
+  // In-Memory Immutable Cache: itemId -> { metadata, geojson, previewUrl, maskPreviewUrl, gtPreviewUrl, diffPreviewUrl, metrics, groundTruthAvailable }
+  const itemCacheRef = useRef({});
+  // Async Race Condition Guard
+  const activeRequestIdRef = useRef(0);
+
+  // Active Display State (Bound strictly to selectedItemId)
   const [metadata, setMetadata] = useState(null);
   const [geojson, setGeojson] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [maskPreviewUrl, setMaskPreviewUrl] = useState('');
+  const [gtPreviewUrl, setGtPreviewUrl] = useState(null);
+  const [diffPreviewUrl, setDiffPreviewUrl] = useState(null);
+  const [metrics, setMetrics] = useState(null);
+  const [groundTruthAvailable, setGroundTruthAvailable] = useState(false);
+
+  // Class Isolation Filter (null = show all)
+  const [activeClassFilter, setActiveClassFilter] = useState(null);
 
   // Panel Collapsing State
   const [leftCollapsed, setLeftCollapsed] = useState(false);
@@ -27,12 +56,12 @@ export default function App() {
     oilPrediction: true,
     oilPolygon: true,
     sarImagery: true,
-    seaSurface: false,
-    lookAlike: false,
-    ship: false,
-    land: false,
+    seaSurface: true,
+    lookAlike: true,
+    ship: true,
+    land: true,
   });
-  const [opacity, setOpacity] = useState(0.5);
+  const [opacity, setOpacity] = useState(0.65);
   const [blendMode, setBlendMode] = useState('Normal');
 
   // Load Dataset & Health on Mount
@@ -43,18 +72,15 @@ export default function App() {
       .then((data) => setHealth(data))
       .catch((err) => console.warn('Health check unreachable:', err));
 
-    // 2. Fetch Dataset Images from Local Workspace
+    // 2. Fetch Real Dataset Images from Local Workspace
     fetch('/api/samples')
       .then((r) => r.json())
       .then((data) => {
         if (data.samples && data.samples.length > 0) {
           setProjectItems(data.samples);
-          setSelectedItemId(data.samples[0].id);
           setDatasetDir(data.dataset_dir);
-          // Set preview URL to the first real image
-          if (data.samples[0].previewUrl) {
-            setPreviewUrl(data.samples[0].previewUrl);
-          }
+          // Auto-select first real test image
+          handleSelectItem(data.samples[0]);
         }
       })
       .catch((err) => console.warn('Dataset samples unreachable:', err));
@@ -66,24 +92,38 @@ export default function App() {
 
   const selectedItem = projectItems.find((it) => it.id === selectedItemId) || projectItems[0];
 
+  // 1. State-Safe Item Selection (Part 1 & Part 8 Requirement)
   const handleSelectItem = (item) => {
+    if (!item) return;
     setSelectedItemId(item.id);
-    if (item.previewUrl) {
-      setPreviewUrl(item.previewUrl);
-    }
-    if (item.status === 'processed') {
-      if (item.cachedMetadata) setMetadata(item.cachedMetadata);
-      if (item.cachedGeojson) setGeojson(item.cachedGeojson);
-      if (item.cachedMask) setMaskPreviewUrl(item.cachedMask);
+
+    // Set preview URL to the authentic raster
+    setPreviewUrl(item.previewUrl || null);
+
+    // Check if we have cached results for THIS specific item
+    const cached = itemCacheRef.current[item.id];
+    if (cached) {
+      setMetadata(cached.metadata);
+      setGeojson(cached.geojson);
+      setMaskPreviewUrl(cached.maskPreviewUrl || '');
+      setGtPreviewUrl(cached.gtPreviewUrl || null);
+      setDiffPreviewUrl(cached.diffPreviewUrl || null);
+      setMetrics(cached.metrics || null);
+      setGroundTruthAvailable(cached.groundTruthAvailable || false);
     } else {
+      // RESET ALL PREDICTION AND GT STATE TO PREVENT PREVIOUS IMAGE'S MASKS FROM BLEEDING IN
       setGeojson(null);
       setMaskPreviewUrl('');
+      setGtPreviewUrl(null);
+      setDiffPreviewUrl(null);
+      setMetrics(null);
+      setGroundTruthAvailable(Boolean(item.has_ground_truth));
       setMetadata({
         image_id: item.id,
         filename: item.filename,
         detection_id: `OIL-${item.id}`,
-        width: 512,
-        height: 512,
+        width: 1250,
+        height: 650,
         crs: 'EPSG:4326',
         has_georeference: false,
         total_oil_spills: 0,
@@ -91,14 +131,19 @@ export default function App() {
         acquisition_date: item.date,
         satellite: item.satellite,
         resolution: item.resolution,
+        ground_truth_available: Boolean(item.has_ground_truth),
       });
     }
   };
 
-  // Run Real MambaMPD Inference on Kaggle GPU / Local Checkpoint
-  const handleRunInference = async (targetItem) => {
+  // 2. Race-Condition-Proof Inference Execution (Part 1 & Part 8 Requirement)
+  const handleRunInference = async (targetItem, forceRecompute = false) => {
     const item = targetItem || selectedItem;
     if (!item) return;
+
+    // Increment request ID to invalidate any prior in-flight inference responses
+    const currentReqId = ++activeRequestIdRef.current;
+    const targetItemId = item.id;
 
     setIsInferring(true);
 
@@ -109,6 +154,9 @@ export default function App() {
       }
       formData.append('oil_threshold', '0.5');
       formData.append('min_pixel_area', '5');
+      if (forceRecompute) {
+        formData.append('force_recompute', 'true');
+      }
 
       const response = await fetch('/api/detect', {
         method: 'POST',
@@ -121,54 +169,91 @@ export default function App() {
       }
 
       const data = await response.json();
-      setMetadata(data.metadata);
-      setGeojson(data.geojson);
-      setPreviewUrl(data.preview_url);
-      setMaskPreviewUrl(data.mask_preview_url);
 
-      // Update item status in list to processed and cache results
+      // Bundle results into immutable item cache
+      const cachePackage = {
+        metadata: data.metadata,
+        geojson: data.geojson,
+        previewUrl: data.preview_url,
+        maskPreviewUrl: data.mask_preview_url,
+        maskRawUrl: data.mask_raw_url,
+        gtPreviewUrl: data.gt_preview_url,
+        gtRawUrl: data.gt_raw_url,
+        diffPreviewUrl: data.diff_preview_url,
+        metrics: data.metrics,
+        groundTruthAvailable: data.ground_truth_available,
+      };
+
+      // Always save to cache for target item
+      itemCacheRef.current[targetItemId] = cachePackage;
+
+      // Update projectItems list
       setProjectItems((prev) =>
         prev.map((it) =>
-          it.id === item.id
+          it.id === targetItemId
             ? {
                 ...it,
                 status: 'processed',
                 previewUrl: data.preview_url,
-                cachedMetadata: data.metadata,
-                cachedGeojson: data.geojson,
-                cachedMask: data.mask_preview_url,
+                has_ground_truth: data.ground_truth_available,
               }
             : it
         )
       );
+
+      // ONLY update visible view if user is STILL viewing THIS item (Prevents race-condition overwriting!)
+      if (currentReqId === activeRequestIdRef.current && selectedItemId === targetItemId) {
+        setMetadata(data.metadata);
+        setGeojson(data.geojson);
+        setPreviewUrl(data.preview_url);
+        setMaskPreviewUrl(data.mask_preview_url);
+        setGtPreviewUrl(data.gt_preview_url);
+        setDiffPreviewUrl(data.diff_preview_url);
+        setMetrics(data.metrics);
+        setGroundTruthAvailable(data.ground_truth_available);
+      }
     } catch (err) {
       alert(`Inference failed: ${err.message}`);
       console.error('Detection error:', err);
     } finally {
-      setIsInferring(false);
+      if (currentReqId === activeRequestIdRef.current) {
+        setIsInferring(false);
+      }
     }
   };
 
-  // Upload new SAR Image & Run Detection via Backend
+  // 3. Robust Upload Handler with Immediate Caching (Fixes Part 1 upload bug)
   const handleUploadImage = async (file) => {
-    const tempId = `s1-upload-${Date.now()}`;
+    const tempId = `upload-${Date.now()}`;
     const newItem = {
       id: tempId,
       filename: file.name,
       date: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: '2-digit' }),
-      satellite: 'Sentinel-1A',
+      satellite: 'Sentinel-1 SAR',
       resolution: '10 m',
-      dimensions: 'Custom',
-      status: 'not_processed',
+      dimensions: 'Custom Upload',
+      status: 'inferring',
+      has_ground_truth: false,
       thumbnailUrl: URL.createObjectURL(file),
       previewUrl: URL.createObjectURL(file),
     };
 
+    // Prepend to items list and select it immediately
     setProjectItems((prev) => [newItem, ...prev]);
     setSelectedItemId(tempId);
+    setPreviewUrl(newItem.previewUrl);
+
+    // Reset old overlays immediately
+    setGeojson(null);
+    setMaskPreviewUrl('');
+    setGtPreviewUrl(null);
+    setDiffPreviewUrl(null);
+    setMetrics(null);
+    setGroundTruthAvailable(false);
     setIsInferring(true);
 
-    // Call FastAPI Backend
+    const currentReqId = ++activeRequestIdRef.current;
+
     const formData = new FormData();
     formData.append('file', file);
     formData.append('oil_threshold', '0.5');
@@ -178,49 +263,82 @@ export default function App() {
         method: 'POST',
         body: formData,
       });
-      if (response.ok) {
-        const data = await response.json();
+
+      if (!response.ok) {
+        const errJson = await response.json().catch(() => ({}));
+        throw new Error(errJson.detail || `HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      const cachePackage = {
+        metadata: data.metadata,
+        geojson: data.geojson,
+        previewUrl: data.preview_url,
+        maskPreviewUrl: data.mask_preview_url,
+        maskRawUrl: data.mask_raw_url,
+        gtPreviewUrl: data.gt_preview_url,
+        gtRawUrl: data.gt_raw_url,
+        diffPreviewUrl: data.diff_preview_url,
+        metrics: data.metrics,
+        groundTruthAvailable: data.ground_truth_available,
+      };
+
+      itemCacheRef.current[tempId] = cachePackage;
+
+      setProjectItems((prev) =>
+        prev.map((it) =>
+          it.id === tempId
+            ? {
+                ...it,
+                status: 'processed',
+                previewUrl: data.preview_url,
+                thumbnailUrl: data.preview_url,
+                has_ground_truth: data.ground_truth_available,
+              }
+            : it
+        )
+      );
+
+      if (currentReqId === activeRequestIdRef.current && selectedItemId === tempId) {
         setMetadata(data.metadata);
         setGeojson(data.geojson);
         setPreviewUrl(data.preview_url);
         setMaskPreviewUrl(data.mask_preview_url);
-        setProjectItems((prev) =>
-          prev.map((it) => (it.id === tempId ? { ...it, status: 'processed' } : it))
-        );
+        setGtPreviewUrl(data.gt_preview_url);
+        setDiffPreviewUrl(data.diff_preview_url);
+        setMetrics(data.metrics);
+        setGroundTruthAvailable(data.ground_truth_available);
       }
     } catch (err) {
-      console.warn('Backend upload call failed:', err);
+      alert(`Upload inference error: ${err.message}`);
+      console.error('Upload detection error:', err);
     } finally {
-      setIsInferring(false);
+      if (currentReqId === activeRequestIdRef.current) {
+        setIsInferring(false);
+      }
     }
   };
 
-  const handleExportGeoJSON = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(geojson, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `${metadata.detection_id || 'oil_spill'}.geojson`);
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
-  };
-
-  const handleExportMask = () => {
-    if (maskPreviewUrl) {
-      window.open(maskPreviewUrl, '_blank');
-    } else {
-      alert('Prediction mask preview is generating or ready in /api/mask.');
+  // 4. Unified Scientific Artifact Export Handler (Part 9 Requirement)
+  const handleExportArtifact = (exportType) => {
+    const imgId = metadata?.image_id;
+    if (!imgId) {
+      alert('Please run inference on an image before exporting.');
+      return;
     }
+    const exportUrl = `/api/export/${imgId}/${exportType}`;
+    window.open(exportUrl, '_blank');
   };
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-[#070e17] text-slate-100 overflow-hidden font-sans">
-      {/* 1. Top Navbar with Dynamic Hardware & Checkpoint Status */}
+    <div className="flex flex-col h-screen w-screen bg-[#050b14] text-slate-100 overflow-hidden font-sans">
+      {/* 1. Top Navbar */}
       <Navbar activeTab={activeTab} onSelectTab={setActiveTab} health={health} />
 
-      {/* 2. Main Three-Panel Workspace */}
+      {/* 2. Main Workspace Layout */}
       <div className="flex-1 flex overflow-hidden relative">
-        {/* Left Panel — Real Project Items from Kaggle Dataset */}
+        {/* Left Sidebar: Real Project Items */}
         <ProjectItemsPanel
           items={projectItems}
           selectedItemId={selectedItemId}
@@ -233,62 +351,236 @@ export default function App() {
           onToggleCollapse={() => setLeftCollapsed(!leftCollapsed)}
         />
 
-        {/* Center Panel — Main Geospatial Map Viewer */}
-        <main className="flex-1 relative overflow-hidden">
-          {/* Prominent Floating Action Bar */}
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 bg-[#091524]/90 backdrop-blur-md border border-[#1b3552] rounded-full px-4 py-1.5 flex items-center gap-3 shadow-xl shadow-slate-950/60 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-cyan-400" />
-              <span className="text-slate-300 font-mono text-[11px] truncate max-w-[220px]" title={selectedItem?.filename}>
-                {selectedItem?.filename || 'Select an image'}
-              </span>
+        {/* Center Main Stage (View Mode Conditioned) */}
+        <main className="flex-1 relative overflow-hidden flex flex-col">
+          {/* Top Bar for Inference Execution */}
+          {activeTab !== 'Analysis' && (
+            <div className="h-10 px-4 bg-[#081321] border-b border-[#182a40] flex items-center justify-between z-10 shrink-0">
+              <div className="flex items-center gap-2 text-xs">
+                <span className="w-2 h-2 rounded-full bg-cyan-400" />
+                <span className="text-slate-300 font-mono text-xs font-semibold">
+                  {selectedItem?.filename || 'Select an acquisition'}
+                </span>
+                <span className="text-slate-500">•</span>
+                <span className="text-slate-400 text-[11px]">
+                  {selectedItem?.dimensions || '1,250 × 650 px'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isInferring || !selectedItem}
+                  onClick={() => handleRunInference(selectedItem, selectedItem?.status === 'processed')}
+                  className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 text-xs transition-all shadow-md ${
+                    isInferring
+                      ? 'bg-amber-600/60 text-amber-100 cursor-wait'
+                      : selectedItem?.status === 'processed'
+                      ? 'bg-[#183656] hover:bg-[#204975] text-cyan-300 border border-cyan-500/40'
+                      : 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 hover:scale-105'
+                  }`}
+                >
+                  {isInferring ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+                      <span>Running MambaMPD...</span>
+                    </>
+                  ) : selectedItem?.status === 'processed' ? (
+                    <>
+                      <Zap className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Re-run Detection</span>
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="w-3.5 h-3.5 fill-current" />
+                      <span>Run Inference</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
+          )}
 
-            <div className="h-3 w-px bg-slate-700" />
+          {/* VIEW TAB 1: Scientific Evaluation Mode (3-Panel Synchronized View) */}
+          {activeTab === 'Evaluation' && (
+            <div className="flex-1 w-full h-full relative overflow-hidden">
+              <ScientificComparisonView
+                selectedItem={selectedItem}
+                previewUrl={previewUrl}
+                maskPreviewUrl={maskPreviewUrl}
+                gtPreviewUrl={gtPreviewUrl}
+                diffPreviewUrl={diffPreviewUrl}
+                groundTruthAvailable={groundTruthAvailable}
+                metadata={metadata}
+                metrics={metrics}
+                layers={layers}
+                opacity={opacity}
+                onChangeOpacity={setOpacity}
+                activeClassFilter={activeClassFilter}
+                setActiveClassFilter={setActiveClassFilter}
+              />
+            </div>
+          )}
 
-            <button
-              type="button"
-              disabled={isInferring || !selectedItem}
-              onClick={() => handleRunInference(selectedItem)}
-              className={`px-3 py-1 rounded-full font-bold flex items-center gap-1.5 text-xs transition-all ${
-                isInferring
-                  ? 'bg-amber-600/60 text-amber-100 cursor-wait'
-                  : selectedItem?.status === 'processed'
-                  ? 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40'
-                  : 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 shadow-md shadow-amber-500/20 hover:scale-105'
-              }`}
-            >
-              {isInferring ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
-                  <span>Running Inference...</span>
-                </>
-              ) : selectedItem?.status === 'processed' ? (
-                <>
-                  <Zap className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Re-run Detection</span>
-                </>
-              ) : (
-                <>
-                  <Zap className="w-3.5 h-3.5 fill-current" />
-                  <span>Run Inference</span>
-                </>
-              )}
-            </button>
-          </div>
+          {/* VIEW TAB 2: Tactical Surveillance Map Mode */}
+          {activeTab === 'Map' && (
+            <div className="flex-1 w-full h-full relative overflow-hidden">
+              <MapViewer
+                geojson={geojson}
+                metadata={metadata}
+                previewUrl={previewUrl}
+                maskPreviewUrl={maskPreviewUrl}
+                layers={layers}
+                opacity={opacity}
+                blendMode={blendMode}
+              />
+            </div>
+          )}
 
-          <MapViewer
-            geojson={geojson}
-            metadata={metadata}
-            previewUrl={previewUrl}
-            maskPreviewUrl={maskPreviewUrl}
-            layers={layers}
-            opacity={opacity}
-            blendMode={blendMode}
-          />
+          {/* VIEW TAB 3: Scientific Analysis & Metrics Dashboard */}
+          {activeTab === 'Analysis' && (
+            <div className="flex-1 w-full h-full relative overflow-hidden">
+              <ScientificAnalysisDashboard
+                metrics={metrics}
+                metadata={metadata}
+                groundTruthAvailable={groundTruthAvailable}
+              />
+            </div>
+          )}
+
+          {/* VIEW TAB 4: Dedicated Scientific Exports Hub */}
+          {activeTab === 'Exports' && (
+            <div className="flex-1 w-full h-full overflow-y-auto bg-[#050b14] p-8 text-slate-100">
+              <div className="max-w-4xl mx-auto space-y-6">
+                <div>
+                  <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
+                    <Download className="w-5 h-5 text-cyan-400" />
+                    Scientific Export Hub
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Download authentic model artifacts, evaluation metrics, raw class-index masks, and geospatial vectors.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Export Item 1: Original SAR */}
+                  <div className="bg-[#091524] border border-[#1b3552] rounded-xl p-4 flex flex-col justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-200">Original SAR Image</h4>
+                      <p className="text-xs text-slate-400 mt-1">
+                        High-resolution 8-bit Sentinel-1 SAR acquisition (PNG format).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!metadata?.image_id}
+                      onClick={() => handleExportArtifact('sar')}
+                      className="mt-4 flex items-center justify-center gap-2 py-2 px-3 bg-[#13263b] hover:bg-[#1c3857] text-cyan-300 rounded-lg text-xs font-semibold border border-[#234266] transition-colors"
+                    >
+                      <Download className="w-4 h-4" /> Download Original SAR
+                    </button>
+                  </div>
+
+                  {/* Export Item 2: Raw Class-Index Mask */}
+                  <div className="bg-[#091524] border border-[#1b3552] rounded-xl p-4 flex flex-col justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-200">Raw Class-Index Mask</h4>
+                      <p className="text-xs text-slate-400 mt-1">
+                        1-channel 8-bit PNG preserving exact semantic class IDs (0=Sea, 1=Oil, 2=Look-alike, 3=Ship, 4=Land).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!metadata?.image_id}
+                      onClick={() => handleExportArtifact('mask_raw')}
+                      className="mt-4 flex items-center justify-center gap-2 py-2 px-3 bg-[#13263b] hover:bg-[#1c3857] text-amber-300 rounded-lg text-xs font-semibold border border-[#234266] transition-colors"
+                    >
+                      <Download className="w-4 h-4" /> Download Raw Class-Index Mask
+                    </button>
+                  </div>
+
+                  {/* Export Item 3: Colorized RGB Prediction Mask */}
+                  <div className="bg-[#091524] border border-[#1b3552] rounded-xl p-4 flex flex-col justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-200">RGB Segmentation Mask</h4>
+                      <p className="text-xs text-slate-400 mt-1">
+                        Colorized PNG using centralized scientific palette.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!metadata?.image_id}
+                      onClick={() => handleExportArtifact('mask_rgb')}
+                      className="mt-4 flex items-center justify-center gap-2 py-2 px-3 bg-[#13263b] hover:bg-[#1c3857] text-red-300 rounded-lg text-xs font-semibold border border-[#234266] transition-colors"
+                    >
+                      <Download className="w-4 h-4" /> Download RGB Mask
+                    </button>
+                  </div>
+
+                  {/* Export Item 4: GeoJSON Polygons */}
+                  <div className="bg-[#091524] border border-[#1b3552] rounded-xl p-4 flex flex-col justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-200">GeoJSON Oil Spill Polygons</h4>
+                      <p className="text-xs text-slate-400 mt-1">
+                        RFC 7946 compliant FeatureCollection containing polygon geometries and physical area (km²).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!metadata?.image_id}
+                      onClick={() => handleExportArtifact('geojson')}
+                      className="mt-4 flex items-center justify-center gap-2 py-2 px-3 bg-[#13263b] hover:bg-[#1c3857] text-cyan-300 rounded-lg text-xs font-semibold border border-[#234266] transition-colors"
+                    >
+                      <Download className="w-4 h-4" /> Download GeoJSON
+                    </button>
+                  </div>
+
+                  {/* Export Item 5: Evaluation Metrics JSON */}
+                  <div className="bg-[#091524] border border-[#1b3552] rounded-xl p-4 flex flex-col justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-200">Scientific Metrics & Confusion Matrix</h4>
+                      <p className="text-xs text-slate-400 mt-1">
+                        Pixel Accuracy, mIoU, per-class IoU/Prec/Recall/F1, and 5×5 confusion matrix JSON.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!metadata?.image_id || !groundTruthAvailable}
+                      onClick={() => handleExportArtifact('metrics_json')}
+                      className={`mt-4 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold border transition-colors ${
+                        groundTruthAvailable
+                          ? 'bg-[#13263b] hover:bg-[#1c3857] text-emerald-300 border-[#234266]'
+                          : 'bg-[#0a121c] text-slate-600 border-transparent cursor-not-allowed'
+                      }`}
+                    >
+                      <Download className="w-4 h-4" /> Download Metrics JSON
+                    </button>
+                  </div>
+
+                  {/* Export Item 6: Detection Telemetry JSON */}
+                  <div className="bg-[#091524] border border-[#1b3552] rounded-xl p-4 flex flex-col justify-between">
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-200">Detection Telemetry & Satellite Specs</h4>
+                      <p className="text-xs text-slate-400 mt-1">
+                        Acquisition date, satellite sensor, polarization, resolution, SHA-256 hash, and latency.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!metadata?.image_id}
+                      onClick={() => handleExportArtifact('stats_json')}
+                      className="mt-4 flex items-center justify-center gap-2 py-2 px-3 bg-[#13263b] hover:bg-[#1c3857] text-slate-200 rounded-lg text-xs font-semibold border border-[#234266] transition-colors"
+                    >
+                      <Download className="w-4 h-4" /> Download Telemetry JSON
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </main>
 
-        {/* Right Panel — Layers and Detection Information */}
+        {/* Right Sidebar: Layer Management & Detection Information */}
         <LayersPanel
           layers={layers}
           onToggleLayer={handleToggleLayer}
@@ -297,8 +589,9 @@ export default function App() {
           blendMode={blendMode}
           onChangeBlendMode={setBlendMode}
           metadata={metadata}
-          onExportGeoJSON={handleExportGeoJSON}
-          onExportMask={handleExportMask}
+          metrics={metrics}
+          groundTruthAvailable={groundTruthAvailable}
+          onExportArtifact={handleExportArtifact}
           isCollapsed={rightCollapsed}
           onToggleCollapse={() => setRightCollapsed(!rightCollapsed)}
         />
