@@ -49,7 +49,17 @@ def health_check():
     ckpt_size_mb = round(os.path.getsize(default_ckpt) / (1024 * 1024), 2) if ckpt_exists else None
     
     cuda_avail = torch.cuda.is_available()
-    dev_name = torch.cuda.get_device_name(0) if cuda_avail else "CPU (Mock/Emulation)"
+    mps_avail = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+
+    if cuda_avail:
+        device_str = "cuda"
+        dev_name = torch.cuda.get_device_name(0)
+    elif mps_avail:
+        device_str = "mps"
+        dev_name = "Apple Silicon GPU (MPS)"
+    else:
+        device_str = "cpu"
+        dev_name = "macOS CPU"
 
     dataset_dir = find_dataset_images_dir()
     dataset_count = 0
@@ -58,7 +68,7 @@ def health_check():
 
     return HealthResponse(
         status="healthy",
-        device="cuda" if cuda_avail else "cpu",
+        device=device_str,
         device_name=dev_name,
         cuda_available=cuda_avail,
         pytorch_version=torch.__version__,
@@ -204,21 +214,18 @@ def get_image(path: str = Query(..., description="Absolute path or relative path
 
 @app.get("/api/samples")
 def get_sample_files():
-    """List real dataset test images from Kaggle or local repository."""
+    """List real dataset test images from local workspace."""
     dataset_dir = find_dataset_images_dir()
     sample_dirs = [dataset_dir] if dataset_dir else []
-    
-    # If on Kaggle and no dataset_dir yet, check common explicit mounts
-    if os.path.isdir("/kaggle/input"):
-        sample_dirs.extend([
-            "/kaggle/input/datasets/kanish369/m4d-mambampd-corrected/M4D_MambaMPD_corrected/test/images",
-            "/kaggle/input/m4d-mambampd-corrected/M4D_MambaMPD_corrected/test/images",
-            "/kaggle/input/M4D_MambaMPD_corrected/M4D_MambaMPD_corrected/test/images",
-            "/kaggle/input/m4d_mambampd_corrected/M4D_MambaMPD_corrected/test/images",
-        ])
-    else:
-        # Local development fallback
-        sample_dirs.extend(["sample_padding_image_for_inference", "sample_data"])
+    sample_dirs.extend([
+        "data/M4D_MambaMPD_corrected/test/images",
+        "data/M4D/test/images",
+        "data/test/images",
+        "M4D_MambaMPD_corrected/test/images",
+        "test_images",
+        "sample_padding_image_for_inference",
+        "sample_data",
+    ])
 
     seen_files = set()
     items = []

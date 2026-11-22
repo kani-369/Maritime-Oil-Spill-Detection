@@ -75,14 +75,14 @@ export default function ControlPanel({
           </div>
         </div>
 
-        {/* Or direct Kaggle / Local disk path */}
+        {/* Or direct Local disk path */}
         <div>
           <label className="block text-[11px] font-medium text-slate-400 mb-1">
-            Or Server / Kaggle File Path
+            Or Local File Path
           </label>
           <input
             type="text"
-            placeholder="/kaggle/input/... or test/images/img.jpg"
+            placeholder="data/test/images/img.jpg or full path"
             value={filePath}
             onChange={(e) => {
               setFilePath(e.target.value);

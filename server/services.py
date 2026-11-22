@@ -34,78 +34,74 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 
 
 def find_dataset_images_dir() -> Optional[str]:
-    """Dynamically discover the test images folder on Kaggle or local disk."""
-    # 1. Search /kaggle/input thoroughly FIRST
-    if os.path.isdir("/kaggle/input"):
-        # Prioritize test/images
-        for root, dirs, files in os.walk("/kaggle/input"):
-            if "test" in root.lower() and os.path.basename(root).lower() == "images":
-                valid_imgs = [f for f in files if f.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff"))]
-                if valid_imgs:
-                    print(f"[Dataset Scanner] Found test images in: {root} ({len(valid_imgs)} images)")
-                    return root
+    """Dynamically discover test/images folder on local Mac or workspace."""
+    # 1. Environment variable if user sets it: export MAMBAMPD_DATASET_DIR=/path/to/dataset
+    env_dir = os.environ.get("MAMBAMPD_DATASET_DIR")
+    if env_dir and os.path.isdir(env_dir):
+        return env_dir
 
-        # Look for any images folder with multiple files
-        for root, dirs, files in os.walk("/kaggle/input"):
-            if os.path.basename(root).lower() == "images":
-                valid_imgs = [f for f in files if f.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff"))]
-                if len(valid_imgs) >= 3:
-                    print(f"[Dataset Scanner] Found images directory in: {root} ({len(valid_imgs)} images)")
-                    return root
+    # 2. Local workspace candidates
+    local_candidates = [
+        "data/M4D_MambaMPD_corrected/test/images",
+        "data/M4D/test/images",
+        "data/test/images",
+        "M4D_MambaMPD_corrected/test/images",
+        "test/images",
+        "dataset/test/images",
+        "sample_padding_image_for_inference",
+        "sample_data",
+    ]
+    for cand in local_candidates:
+        if os.path.isdir(cand):
+            valid_imgs = [f for f in os.listdir(cand) if f.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff"))]
+            if valid_imgs:
+                return cand
 
-        # Look for any directory with multiple image files
-        for root, dirs, files in os.walk("/kaggle/input"):
+    # 3. Dynamic scan inside current workspace (depth <= 4)
+    for root, dirs, files in os.walk("."):
+        if any(skip in root for skip in (".git", "node_modules", ".venv", "venv", "dist", "build")):
+            continue
+        if "test" in root.lower() and os.path.basename(root).lower() == "images":
             valid_imgs = [f for f in files if f.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff"))]
-            if len(valid_imgs) >= 3:
-                print(f"[Dataset Scanner] Found folder in: {root} ({len(valid_imgs)} images)")
+            if valid_imgs:
                 return root
 
-    # 2. Check /kaggle/working
-    if os.path.isdir("/kaggle/working"):
-        for root, dirs, files in os.walk("/kaggle/working"):
-            if "test" in root.lower() and os.path.basename(root).lower() == "images":
-                valid_imgs = [f for f in files if f.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff"))]
-                if valid_imgs:
-                    return root
+    # 4. Check for any images folder in data/
+    if os.path.isdir("data"):
+        for root, dirs, files in os.walk("data"):
+            valid_imgs = [f for f in files if f.lower().endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff"))]
+            if len(valid_imgs) >= 3:
+                return root
 
-    # 3. Local fallback only when not running on Kaggle
-    for local_cand in ("sample_padding_image_for_inference", "sample_data"):
-        if os.path.isdir(local_cand):
-            valid_imgs = [f for f in os.listdir(local_cand) if f.lower().endswith((".png", ".jpg", ".jpeg", ".tif"))]
-            if valid_imgs:
-                return local_cand
-
-    return None
+    return "sample_data" if os.path.isdir("sample_data") else None
 
 
-def find_model_checkpoint(default_checkpoint: str = "mambampd/mambampd_best.pt") -> str:
-    """Dynamically resolve the trained MambaMPD checkpoint path on Kaggle or local disk."""
+def find_model_checkpoint(default_checkpoint: str = "final_model.pth") -> str:
+    """Dynamically resolve trained MambaMPD checkpoint path on Mac."""
+    env_ckpt = os.environ.get("MAMBAMPD_CHECKPOINT")
+    if env_ckpt and os.path.isfile(env_ckpt):
+        return env_ckpt
+
     candidates = [
-        # User specified Kaggle dataset paths
-        "/kaggle/input/datasets/kanish369/the-final-trianed-model/final_model.pth",
-        "/kaggle/input/the-final-trianed-model/final_model.pth",
-        "/kaggle/input/the_final_trianed_model/final_model.pth",
-        "/kaggle/input/datasets/kanish369/the_final_trianed_model/final_model.pth",
-        "/kaggle/input/mambampd-checkpoints/final_model.pth",
-        "/kaggle/input/mambampd-checkpoints/mambampd_best.pt",
-        "/kaggle/working/mambampd/mambampd_best.pt",
-        "mambampd/mambampd_best.pt",
+        "final_model.pth",
+        "mambampd/final_model.pth",
+        "checkpoints/final_model.pth",
+        "models/final_model.pth",
+        "weights/final_model.pth",
         "mambampd_best.pt",
+        "mambampd/mambampd_best.pt",
     ]
     for cand in candidates:
         if os.path.isfile(cand):
             return cand
 
-    # Dynamic search under /kaggle/input
-    if os.path.isdir("/kaggle/input"):
-        for root, _, files in os.walk("/kaggle/input"):
-            for f in files:
-                if f in ("final_model.pth", "mambampd_best.pt"):
-                    return os.path.join(root, f)
-        for root, _, files in os.walk("/kaggle/input"):
-            for f in files:
-                if f.endswith(".pth") or f.endswith(".pt"):
-                    return os.path.join(root, f)
+    # Search project directory for any .pth or .pt file
+    for root, dirs, files in os.walk("."):
+        if any(skip in root for skip in (".git", "node_modules", ".venv", "venv", "dist", "build")):
+            continue
+        for f in files:
+            if f in ("final_model.pth", "mambampd_best.pt"):
+                return os.path.join(root, f)
 
     return default_checkpoint
 
@@ -271,7 +267,12 @@ class DetectionService:
     ) -> Dict[str, Any]:
         """Extract or parse realistic technical SAR metadata matching reference UI."""
         import torch
-        device_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
+        if torch.cuda.is_available():
+            device_name = torch.cuda.get_device_name(0)
+        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            device_name = "Apple Silicon GPU (MPS)"
+        else:
+            device_name = "macOS CPU"
 
         # Satellite platform
         satellite = "Sentinel-1A" if "s1a" in filename.lower() else ("Sentinel-1B" if "s1b" in filename.lower() else "Sentinel-1 SAR")

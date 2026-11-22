@@ -150,9 +150,9 @@ export default function ProjectItemsPanel({
           {items.length === 0 && (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-400 my-auto">
               <Loader2 className="w-6 h-6 animate-spin text-cyan-400 mb-2" />
-              <span className="text-xs font-semibold text-slate-300">Loading Kaggle Images...</span>
+              <span className="text-xs font-semibold text-slate-300">Searching Local Dataset...</span>
               <span className="text-[10px] text-slate-500 mt-1 max-w-[180px]">
-                Scanning /kaggle/input for test/images
+                Scanning data/ or test/images
               </span>
             </div>
           )}
@@ -257,7 +257,7 @@ export default function ProjectItemsPanel({
                       {isInferring ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
-                          <span>MambaMPD GPU Inference Running...</span>
+                          <span>MambaMPD Inference Running...</span>
                         </>
                       ) : item.status === 'processed' ? (
                         <>
@@ -281,8 +281,8 @@ export default function ProjectItemsPanel({
         {/* Footer Item Count & Source */}
         <div className="h-8 px-3 border-t border-[#182a40] flex items-center justify-between text-[11px] text-slate-500 bg-[#070e17]">
           <span>{items.length} / {items.length} images</span>
-          <span className="font-mono text-cyan-400/80 truncate max-w-[140px]" title={datasetDir || 'Kaggle M4D'}>
-            {datasetDir ? 'Kaggle: M4D' : 'Local / Kaggle'}
+          <span className="font-mono text-cyan-400/80 truncate max-w-[140px]" title={datasetDir || 'Local Mac'}>
+            {datasetDir ? datasetDir.split('/').pop() : 'Local Workspace'}
           </span>
         </div>
       </div>

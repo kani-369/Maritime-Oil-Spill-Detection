@@ -11,7 +11,9 @@ export default function Navbar({ activeTab = 'Map', onSelectTab, health = null }
 
   const hasCheckpoint = health?.checkpoint_exists;
   const isCuda = health?.cuda_available;
-  const deviceName = health?.device_name || (isCuda ? 'NVIDIA GPU' : 'CPU');
+  const isMps = health?.device === 'mps';
+  const deviceName = health?.device_name || (isCuda ? 'NVIDIA GPU' : (isMps ? 'Apple Silicon' : 'macOS CPU'));
+  const hardwareLabel = isCuda ? 'CUDA' : (isMps ? 'Apple Silicon' : 'macOS CPU');
   const checkpointName = hasCheckpoint ? 'final_model.pth' : 'MambaMPD Checkpoint';
 
   return (
@@ -82,7 +84,7 @@ export default function Navbar({ activeTab = 'Map', onSelectTab, health = null }
         >
           <Cpu className="w-3 h-3 text-cyan-400" />
           <span className="text-[11px] font-mono">
-            {isCuda ? 'CUDA' : 'CPU'}
+            {hardwareLabel}
           </span>
         </div>
 

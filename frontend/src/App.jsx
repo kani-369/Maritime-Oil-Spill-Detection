@@ -35,18 +35,16 @@ export default function App() {
   const [opacity, setOpacity] = useState(0.5);
   const [blendMode, setBlendMode] = useState('Normal');
 
-  // Load Real Kaggle Dataset & Health on Mount
+  // Load Dataset & Health on Mount
   useEffect(() => {
-    const headers = { 'bypass-tunnel-reminder': 'true' };
-
     // 1. Fetch Health Status
-    fetch('/api/health', { headers })
+    fetch('/api/health')
       .then((r) => r.json())
       .then((data) => setHealth(data))
       .catch((err) => console.warn('Health check unreachable:', err));
 
-    // 2. Fetch Real Dataset Images from Kaggle / Local
-    fetch('/api/samples', { headers })
+    // 2. Fetch Dataset Images from Local Workspace
+    fetch('/api/samples')
       .then((r) => r.json())
       .then((data) => {
         if (data.samples && data.samples.length > 0) {
@@ -114,7 +112,6 @@ export default function App() {
 
       const response = await fetch('/api/detect', {
         method: 'POST',
-        headers: { 'bypass-tunnel-reminder': 'true' },
         body: formData,
       });
 
@@ -179,7 +176,6 @@ export default function App() {
     try {
       const response = await fetch('/api/detect', {
         method: 'POST',
-        headers: { 'bypass-tunnel-reminder': 'true' },
         body: formData,
       });
       if (response.ok) {
@@ -265,7 +261,7 @@ export default function App() {
               {isInferring ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
-                  <span>Inferring GPU...</span>
+                  <span>Running Inference...</span>
                 </>
               ) : selectedItem?.status === 'processed' ? (
                 <>

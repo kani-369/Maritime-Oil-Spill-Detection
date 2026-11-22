@@ -18,3 +18,9 @@ checkpoints/
 runs/
 logs/
 preds/
+
+# Node / Frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/package-lock.json
+
