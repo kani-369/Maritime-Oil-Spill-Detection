@@ -140,8 +140,10 @@ def vectorize_oil_spill(
 
             # Convert contour points to coordinates
             coords_ring = []
+            pixel_ring = []
             for pt in cnt[:, 0, :]:
                 col, row = float(pt[0]), float(pt[1])
+                pixel_ring.append([round(col, 2), round(row, 2)])
                 if has_georeference and transform is not None:
                     # Apply affine transform: x = c + a*col + b*row, y = f + d*col + e*row
                     c, a, b, f, d, e = _unpack_transform(transform)
@@ -165,6 +167,8 @@ def vectorize_oil_spill(
             # Close the ring
             if coords_ring[0] != coords_ring[-1]:
                 coords_ring.append(coords_ring[0])
+            if len(pixel_ring) > 0 and pixel_ring[0] != pixel_ring[-1]:
+                pixel_ring.append(pixel_ring[0])
 
             geom = {
                 "type": "Polygon",
@@ -207,6 +211,7 @@ def vectorize_oil_spill(
                     "bounds": bbox,
                     "is_georeferenced": has_georeference,
                     "src_crs": src_crs,
+                    "pixel_polygon": pixel_ring,
                 },
                 "geometry": geom,
             }
