@@ -11,15 +11,61 @@ import torch.nn.functional as F
 import numpy as np
 from typing import Dict, Any, Optional, Tuple
 
-# Enable CPU testing compatibility when CUDA kernels (mamba_ssm) are absent
+# Enable pure-PyTorch fallback for CPU & Apple Silicon (MacBook) when CUDA kernels are absent
 try:
     import mamba_ssm
 except ImportError:
     from unittest.mock import MagicMock
     mock_mamba = MagicMock()
-    def _mock_selective_scan_fn(xs, dts, As, Bs, Cs, Ds, z=None, delta_bias=None, delta_softplus=True, return_last_state=False):
-        return torch.zeros_like(xs)
-    mock_mamba.ops.selective_scan_interface.selective_scan_fn = _mock_selective_scan_fn
+
+    def _pure_pytorch_selective_scan_fn(
+        u, delta, A, B, C, D=None, z=None, delta_bias=None, delta_softplus=True, return_last_state=False
+    ):
+        """Pure PyTorch implementation of selective_scan_fn for CPU and Apple Silicon (MPS).
+        
+        Allows MambaMPD to run forward inference natively on MacBooks without NVIDIA CUDA.
+        """
+        if delta_bias is not None:
+            delta = delta + delta_bias.unsqueeze(0).unsqueeze(-1)
+        if delta_softplus:
+            delta = F.softplus(delta)
+
+        b, total_d, l = u.shape
+        n = A.shape[1]
+
+        # In VSSM (VMamba), B and C have shape (B, K, N, L) where total_d = K * d_inner
+        if B.dim() == 4:
+            k = B.shape[1]
+            d_per_k = total_d // k
+            B_exp = B.repeat_interleave(d_per_k, dim=1)  # (b, total_d, n, l)
+            C_exp = C.repeat_interleave(d_per_k, dim=1)  # (b, total_d, n, l)
+        else:
+            B_exp = B
+            C_exp = C
+
+        x = torch.zeros((b, total_d, n), device=u.device, dtype=torch.float32)
+        ys = []
+
+        deltaA = torch.exp(delta.unsqueeze(-1) * A.unsqueeze(0).unsqueeze(2))  # (b, total_d, l, n)
+        deltaB_u = delta.unsqueeze(-1) * B_exp.permute(0, 1, 3, 2) * u.unsqueeze(-1)  # (b, total_d, l, n)
+        C_perm = C_exp.permute(0, 1, 3, 2)  # (b, total_d, l, n)
+
+        for t in range(l):
+            x = deltaA[:, :, t, :] * x + deltaB_u[:, :, t, :]
+            y_t = torch.sum(x * C_perm[:, :, t, :], dim=-1)
+            ys.append(y_t)
+
+        y = torch.stack(ys, dim=-1)  # (b, total_d, l)
+        if D is not None:
+            y = y + u * D.unsqueeze(0).unsqueeze(-1)
+        if z is not None:
+            y = y * F.silu(z)
+
+        if return_last_state:
+            return y, x
+        return y
+
+    mock_mamba.ops.selective_scan_interface.selective_scan_fn = _pure_pytorch_selective_scan_fn
     sys.modules["mamba_ssm"] = mock_mamba
     sys.modules["mamba_ssm.ops"] = mock_mamba.ops
     sys.modules["mamba_ssm.ops.selective_scan_interface"] = mock_mamba.ops.selective_scan_interface
