@@ -84,6 +84,8 @@ def find_model_checkpoint(default_checkpoint: str = "final_model.pth") -> str:
 
     candidates = [
         "final_model.pth",
+        os.path.expanduser("~/Downloads/final_model.pth"),
+        "/Users/kanish/Downloads/final_model.pth",
         "mambampd/final_model.pth",
         "checkpoints/final_model.pth",
         "models/final_model.pth",
