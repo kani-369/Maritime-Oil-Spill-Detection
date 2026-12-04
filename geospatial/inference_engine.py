@@ -18,19 +18,33 @@ except ImportError:
     from unittest.mock import MagicMock
     mock_mamba = MagicMock()
 
+    @torch.jit.script
+    def _jit_selective_scan_loop(
+        deltaA: torch.Tensor,
+        deltaB_u: torch.Tensor,
+        C_perm: torch.Tensor,
+        x_init: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """TorchScript-compiled O(L) selective scan loop (no Python dispatch overhead)."""
+        b, total_d, l, n = deltaA.shape
+        x = x_init
+        ys = []
+        for t in range(l):
+            x = deltaA[:, :, t, :] * x + deltaB_u[:, :, t, :]
+            y_t = torch.sum(x * C_perm[:, :, t, :], dim=-1)
+            ys.append(y_t)
+        return torch.stack(ys, dim=-1), x
+
     def _pure_pytorch_selective_scan_fn(
         u, delta, A, B, C, D=None, z=None, delta_bias=None, delta_softplus=True, return_last_state=False
     ):
-        """Pure PyTorch implementation of selective_scan_fn for CPU and Apple Silicon (MPS).
-        
-        Allows MambaMPD to run forward inference natively on MacBooks without NVIDIA CUDA.
-        """
+        """Exact O(L) selective_scan_fn for CPU using TorchScript-compiled scan loop."""
         if delta_bias is not None:
             delta = delta + delta_bias.unsqueeze(0).unsqueeze(-1)
         if delta_softplus:
             delta = F.softplus(delta)
 
-        b, total_d, l = u.shape
+        b_sz, total_d, l = u.shape
         n = A.shape[1]
 
         # In VSSM (VMamba), B and C have shape (B, K, N, L) where total_d = K * d_inner
@@ -43,26 +57,31 @@ except ImportError:
             B_exp = B
             C_exp = C
 
-        x = torch.zeros((b, total_d, n), device=u.device, dtype=torch.float32)
-        ys = []
+        x_state = torch.zeros((b_sz, total_d, n), device=u.device, dtype=torch.float32)
+        chunk_size = 2048
+        y_chunks = []
 
-        deltaA = torch.exp(delta.unsqueeze(-1) * A.unsqueeze(0).unsqueeze(2))  # (b, total_d, l, n)
-        deltaB_u = delta.unsqueeze(-1) * B_exp.permute(0, 1, 3, 2) * u.unsqueeze(-1)  # (b, total_d, l, n)
-        C_perm = C_exp.permute(0, 1, 3, 2)  # (b, total_d, l, n)
+        for start in range(0, l, chunk_size):
+            end = min(start + chunk_size, l)
+            u_c = u[:, :, start:end]
+            d_c = delta[:, :, start:end]
+            B_c = B_exp[:, :, :, start:end].permute(0, 1, 3, 2)
+            C_c = C_exp[:, :, :, start:end].permute(0, 1, 3, 2)
 
-        for t in range(l):
-            x = deltaA[:, :, t, :] * x + deltaB_u[:, :, t, :]
-            y_t = torch.sum(x * C_perm[:, :, t, :], dim=-1)
-            ys.append(y_t)
+            dA = torch.exp(d_c.unsqueeze(-1) * A.unsqueeze(0).unsqueeze(2))
+            dBu = d_c.unsqueeze(-1) * B_c * u_c.unsqueeze(-1)
 
-        y = torch.stack(ys, dim=-1)  # (b, total_d, l)
+            y_c, x_state = _jit_selective_scan_loop(dA, dBu, C_c, x_state)
+            y_chunks.append(y_c)
+
+        y = torch.cat(y_chunks, dim=-1)  # (b, total_d, l)
         if D is not None:
             y = y + u * D.unsqueeze(0).unsqueeze(-1)
         if z is not None:
             y = y * F.silu(z)
 
         if return_last_state:
-            return y, x
+            return y, x_state
         return y
 
     mock_mamba.ops.selective_scan_interface.selective_scan_fn = _pure_pytorch_selective_scan_fn
@@ -92,9 +111,14 @@ class MambaMPDInferenceEngine:
     ):
         self.num_classes = num_classes
         self.in_chans = in_chans
-        self.device = torch.device(
-            device if device is not None else ("cuda" if torch.cuda.is_available() else "cpu")
-        )
+        # Default to CUDA if available, otherwise CPU (MPS is avoided by default because
+        # large spatial resolutions can trigger silent Metal command-buffer OOMs).
+        if device is not None:
+            self.device = torch.device(device)
+        elif torch.cuda.is_available():
+            self.device = torch.device("cuda")
+        else:
+            self.device = torch.device("cpu")
 
         # 1. Build original model architecture without modification
         self.model = build_mambampd(
